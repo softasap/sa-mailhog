@@ -14,6 +14,13 @@ def test_hosts_file(host):
     assert f.group == 'root'
 
 
+def test_mailhog_binary(host):
+    f = host.file('/usr/local/bin/MailHog')
+
+    assert f.exists
+    assert f.user == 'root'
+
+
 def test_mailhog_running_and_enabled(host):
     assert not host.ansible(
         "service",
@@ -21,7 +28,7 @@ def test_mailhog_running_and_enabled(host):
 
 
 def test_mailhog_listens_on_ports(host):
-    # WebUI
+    # WebUI + API
     assert host.socket("tcp://0.0.0.0:8025").is_listening
     # SMTP
     assert host.socket("tcp://0.0.0.0:1025").is_listening
