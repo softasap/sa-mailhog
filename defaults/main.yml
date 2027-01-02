@@ -1,11 +1,28 @@
 ---
 # defaults file for sa-mailhog
-  role_dir: "{{role_path}}"
-  mailhog_version: 1.0.0
-  mailhog_env: {}
-  mailhog_params: ""
-  mailhog_internal_params: ""
-  mailhog_authfile: /etc/mailhog.htpasswd
-  mailhog_users: []
 
+role_dir: "{{ role_path }}"
 
+# --- Upstream distribution (see README "Upstream status") ---------------------
+# MailHog is effectively frozen upstream: v1.0.1 (2020-08-11) is the newest
+# AND final release; the actively maintained successor is mailpit. GitHub
+# releases publish NO checksums — the digest below is DERIVED from the
+# authentic upstream release artifact (sha256 of
+# MailHog_linux_amd64 v1.0.1, computed at migration time 2026-12-29), not an
+# upstream-published sum.
+mailhog_version: "1.0.1"
+mailhog_dist_url: "https://github.com/mailhog/MailHog/releases/download/v{{ mailhog_version }}/MailHog_linux_amd64"
+mailhog_dist_checksum: "sha256:e2ed634ded49929f089b20045581955ed217672078fd86082dd7a6c67c5d09c7"
+mailhog_binary_path: /usr/local/bin/MailHog
+
+# Service tuning, passed to the binary via MAILHOG_OPTS in the service unit:
+# mailhog_params — user flags (e.g. "-storage maildir -maildir-path /var/mailhog")
+# mailhog_internal_params — role-managed flags (auth file, set when mailhog_users)
+mailhog_env: {}
+mailhog_params: ""
+mailhog_internal_params: ""
+
+# HTTP basic auth for the UI/API (SMTP delivery itself stays open):
+# each user is bcrypt-hashed into mailhog_authfile with htpasswd -bB.
+mailhog_authfile: /etc/mailhog.htpasswd
+mailhog_users: []

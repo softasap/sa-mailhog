@@ -1,13 +1,33 @@
 sa-mailhog
 ==========
 
-[![Build Status](https://travis-ci.org/softasap/sa-mailhog.svg?branch=master)](https://travis-ci.org/softasap/sa-mailhog)
+[![CI](https://github.com/softasap/sa-mailhog/actions/workflows/ci.yml/badge.svg)](https://github.com/softasap/sa-mailhog/actions/workflows/ci.yml)
 
 
-Role to install mailhog on unix based box. (with either upstart or systemd)
+Role to install [MailHog](https://github.com/mailhog/MailHog) on unix based box (systemd families, and openrc on Alpine).
 
-Version is controlled by  mailhog_version parameter.
+MailHog is a web and API based SMTP testing tool: point your application's
+SMTP transport at port `1025` and inspect caught emails via the web UI or
+JSON API on port `8025`.
 
+## Upstream status (read before use)
+
+> **Note: MailHog is effectively unmaintained.** The newest — and, at the
+> time of writing, final — upstream release is `v1.0.1` (published
+> 2020-08-11). For new deployments consider
+> [mailpit](https://github.com/axllent/mailpit), the actively maintained
+> successor with a compatible catch-and-inspect workflow. This role keeps
+> installing MailHog unchanged — no behavior change — and pins the final
+> release below.
+
+Version is controlled by  mailhog_version parameter. The default is the
+newest upstream release `1.0.1`. GitHub releases publish no checksum files;
+the role verifies the download against the sha256 digest derived from the
+authentic upstream release artifact at migration time.
+
+Upstart is no longer supported (dropped in the boilerplate migration —
+MailHog is installed as a systemd service on systemd families, and via a
+role-shipped openrc script on Alpine).
 
 Example:
 
@@ -18,10 +38,34 @@ Simple
 
      - {
          role: "sa-mailhog",
-         mailhog_version: "1.0.0"
+         mailhog_version: "1.0.1"
        }
 
 ```
+
+Ports and storage
+-----------------
+
+| Interface  | Default       | Purpose
+| ---------- | ------------- | ---------
+| TCP 1025   | 0.0.0.0:1025  | SMTP — point your app's mail transport here
+| TCP 8025   | 0.0.0.0:8025  | Web UI and JSON API (`/api/v2/messages`)
+
+By default MailHog stores caught messages in memory (cleared on service
+restart). Switch to maildir or mongodb storage via `mailhog_params` /
+`mailhog_env`, e.g. `mailhog_params: "-storage maildir -maildir-path /var/mailhog"`.
+
+The service runs as `mailhog_user` (defaults to `nobody`).
+
+Securing the UI and API (mailhog_users)
+---------------------------------------
+
+Provide `mailhog_users` and the role bcrypt-hashes them into
+`mailhog_authfile` (default `/etc/mailhog.htpasswd`) with `htpasswd -bB`,
+then passes `-auth-file` to the binary — UI and API then require HTTP basic
+auth (SMTP delivery itself stays open). To rotate credentials, delete the
+auth file and re-run the role: the generation task is guarded by
+`creates:` to stay idempotent.
 
 Advanced
 
@@ -52,19 +96,42 @@ or by providing binary cmd arguments via `mailhog_params` string.
     box_mailhog_env: {
        MH_HOSTNAME: "mailhog.example"
     }
-    box_mailhog_params: "-auth-file /etc/mailhog.authfile"
+    box_mailhog_users:
+      - name: mailhog
+        password: test
 
   roles:
      - {
          role: "sa-mailhog",
-         mailhog_version: "1.0.0",
+         mailhog_version: "1.0.1",
          mailhog_env: "{{ box_mailhog_env }}",
-         mailhog_params: "{{ box_mailhog_params }}",
+         mailhog_users: "{{ box_mailhog_users }}",
        }
 
 ```
 
+Testing (molecule)
 
+```bash
+poetry install
+make molecule-libvirt    # 4-platform KVM matrix: rocky9, ubuntu2404, debian13, alpine319
+make molecule-docker     # CI suite: ubuntu2404 + ubuntu2604 containers
+```
+
+The molecule verify performs a real SMTP -> API round-trip: it sends a
+uniquely-subjected email over SMTP 1025 with python3 `smtplib`, retrieves it
+via `GET /api/v2/messages` on 8025 and asserts the exact subject and payload
+came back — plus version, listener, service-definition flag, web UI and
+service state asserts.
+
+box-example
+
+```bash
+cd box-example
+./init_galaxy.sh          # galaxy install of the role
+./bootstrap.sh            # python3 + ansible on a fresh debian/ubuntu box
+BOX_ADDRESS=10.0.0.5 ./provision_box.sh
+```
 
 Usage with ansible galaxy workflow
 ----------------------------------
@@ -95,11 +162,10 @@ Code is dual licensed under the [BSD 3 clause] (https://opensource.org/licenses/
 
 Reach us:
 
-Subscribe for roles updates at [FB] (https://www.facebook.com/SoftAsap/)
+Subscribe for roles update at [FB] (https://www.facebook.com/SoftAsap/)
 
 Join gitter discussion channel at [Gitter](https://gitter.im/softasap)
 
 Discover other roles at  http://www.softasap.com/roles/registry_generated.html
 
 visit our blog at http://www.softasap.com/blog/archive.html
-

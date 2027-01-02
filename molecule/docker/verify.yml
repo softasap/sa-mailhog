@@ -1,0 +1,227 @@
+---
+# Ansible verifier for the docker scenario. Same acceptance as the default
+# scenario minus the openrc branch (containers are Ubuntu with real systemd
+# via the safe cgroup-v2 recipe, so systemd asserts stay).
+# The GOLD SMTP -> API round-trip works in containers: mailhog is a static
+# userspace binary, SMTP 1025 and HTTP 8025 bind inside the container and the
+# probe talks to them over the container-internal loopback.
+- name: Verify sa-mailhog (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    mailhog_version: "{{ hostvars[inventory_hostname].mailhog_version | default('1.0.1') }}"
+    mailhog_binary_path: "{{ hostvars[inventory_hostname].mailhog_binary_path | default('/usr/local/bin/MailHog') }}"
+    mailhog_authfile: "{{ hostvars[inventory_hostname].mailhog_authfile | default('/etc/mailhog.htpasswd') }}"
+    mailhog_users: "{{ hostvars[inventory_hostname].mailhog_users | default([]) }}"
+    smtp_port: 1025
+    http_port: 8025
+  tasks:
+    - name: Include molecule role overrides
+      # verify is a separate play — the converge-time include_vars does not
+      # carry over; without this the GOLD block would silently skip
+      # (mailhog_users would resolve to [] here).
+      ansible.builtin.include_vars: "vars/playbook_vars.yml"
+
+    - name: Verify | Assert MailHog binary is present at the legacy path
+      ansible.builtin.stat:
+        path: "{{ mailhog_binary_path }}"
+      register: mailhog_binary
+
+    - name: Verify | Assert binary exists and is executable
+      ansible.builtin.assert:
+        that:
+          - mailhog_binary.stat.exists
+          - mailhog_binary.stat.executable
+        fail_msg: "{{ mailhog_binary_path }} not found or not executable"
+        success_msg: "MailHog binary present at {{ mailhog_binary.stat.path }}"
+
+    - name: Verify | Report installed MailHog version
+      ansible.builtin.command: "{{ mailhog_binary_path }} --version"
+      changed_when: false
+      register: mailhog_version_out
+
+    - name: Verify | Assert installed version matches {{ mailhog_version }}
+      ansible.builtin.assert:
+        that:
+          - "'MailHog version:' in mailhog_version_out.stdout"
+          - mailhog_version in mailhog_version_out.stdout
+        fail_msg: "installed MailHog is not {{ mailhog_version }}: {{ mailhog_version_out.stdout }}"
+        success_msg: "MailHog --version reports installed version {{ mailhog_version_out.stdout | regex_replace('MailHog version: ', '') }} (matches pinned {{ mailhog_version }})"
+
+    - name: Verify | Assert service is active (systemd)
+      ansible.builtin.command: systemctl is-active mailhog
+      changed_when: false
+      register: mailhog_active
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service is enabled (systemd)
+      ansible.builtin.command: systemctl is-enabled mailhog
+      changed_when: false
+      register: mailhog_enabled
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert mailhog running and enabled (systemd)
+      ansible.builtin.assert:
+        that:
+          - mailhog_active.stdout | trim == 'active'
+          - mailhog_enabled.stdout | trim == 'enabled'
+        fail_msg: "mailhog service is not running/enabled ({{ mailhog_active.stdout | trim }}/{{ mailhog_enabled.stdout | trim }})"
+        success_msg: "MailHog systemd service is running and enabled"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Collect TCP listeners (ss)
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: mailhog_listeners
+
+    - name: Verify | Assert listeners bound on 1025 (SMTP) + 8025 (HTTP)
+      ansible.builtin.assert:
+        that:
+          - "':' ~ smtp_port in mailhog_listeners.stdout"
+          - "':' ~ http_port in mailhog_listeners.stdout"
+        fail_msg: "no listeners bound on {{ smtp_port }}/{{ http_port }}"
+        success_msg: "MailHog listeners bound: SMTP {{ smtp_port }} + HTTP {{ http_port }}"
+
+    - name: Verify | Read the auth file
+      ansible.builtin.slurp:
+        src: "{{ mailhog_authfile }}"
+      register: mailhog_authfile_raw
+      when: mailhog_users | length > 0
+
+    - name: Verify | Assert auth file has the molecule user with a bcrypt hash
+      ansible.builtin.assert:
+        that:
+          - mailhog_users[0].name in mailhog_auth
+          - "'$2' in mailhog_auth"
+        fail_msg: "{{ mailhog_authfile }} does not carry {{ mailhog_users[0].name }} with a bcrypt hash"
+        success_msg: "auth file carries {{ mailhog_users[0].name }} with a bcrypt hash (htpasswd -bB)"
+      vars:
+        mailhog_auth: "{{ mailhog_authfile_raw.content | b64decode }}"
+      when: mailhog_users | length > 0
+
+    - name: Verify | Read the service definition
+      # systemd unit is the authoritative record of what the role CONFIGURED
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/mailhog.service
+      register: mailhog_unit_raw
+
+    - name: Verify | Assert auth-file flag observable in the service definition
+      ansible.builtin.assert:
+        that:
+          - "'-auth-file' in mailhog_unit"
+          - mailhog_authfile in mailhog_unit
+        fail_msg: "-auth-file {{ mailhog_authfile }} not observable in the systemd unit"
+        success_msg: "flag observable in systemd unit args: -auth-file {{ mailhog_authfile }}"
+      vars:
+        mailhog_unit: "{{ mailhog_unit_raw.content | b64decode }}"
+      when: mailhog_users | length > 0
+
+    - name: Verify | GOLD | Wait for API readiness
+      # bounded retry — never sleep; authfile secures the API (401 without
+      # credentials, observed in live probe), so send basic auth
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ http_port }}/api/v2/messages"
+        user: "{{ mailhog_users[0].name }}"
+        password: "{{ mailhog_users[0].password }}"
+        force_basic_auth: true
+        return_content: false
+      register: mailhog_api_ready
+      until: mailhog_api_ready.status == 200
+      retries: 12
+      delay: 5
+      when: mailhog_users | length > 0
+
+    - name: Verify | GOLD | Deploy the SMTP -> API probe script
+      ansible.builtin.copy:
+        content: |
+          #!/usr/bin/env python3
+          """GOLD probe: SMTP delivery -> MailHog v2 API retrieval round-trip."""
+          import base64
+          import json
+          import smtplib
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          smtp_host, smtp_port, api_url, api_user, api_pass, subject, payload = sys.argv[1:8]
+
+          sender = smtplib.SMTP(smtp_host, int(smtp_port), timeout=10)
+          sender.sendmail(
+              "gold@example.org", ["recipient@example.org"],
+              "From: gold@example.org\r\nTo: recipient@example.org\r\n"
+              "Subject: " + subject + "\r\n\r\n" + payload)
+          sender.quit()
+
+          auth = "Basic " + base64.b64encode((api_user + ":" + api_pass).encode()).decode()
+          last = "no attempt"
+          deadline = time.time() + 60
+          while time.time() < deadline:
+              req = urllib.request.Request(api_url.rstrip("/") + "/api/v2/messages")
+              req.add_header("Authorization", auth)
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as response:
+                      data = json.load(response)
+                  items = data.get("items", [])
+                  for message in items:
+                      content = message.get("Content", {})
+                      subject_vals = content.get("Headers", {}).get("Subject") or []
+                      if subject in subject_vals and payload in content.get("Body", ""):
+                          print("GOLD SMTP->API round-trip OK - subject '%s' sent over SMTP %s:%s retrieved via %s with matching payload (%d messages in catch)" % (subject, smtp_host, smtp_port, api_url, len(items)))
+                          sys.exit(0)
+                  last = "message not in catch yet (%d messages)" % len(items)
+              except Exception as exc:  # noqa: BLE001 - probe reports, never crashes
+                  last = str(exc)
+              time.sleep(2)
+          print("GOLD FAILED: subject '%s' not retrievable via API within 60s (last: %s)" % (subject, last))
+          sys.exit(1)
+        dest: /tmp/mailhog_gold_probe.py
+        mode: "0644"
+      when: mailhog_users | length > 0
+
+    - name: Verify | GOLD | Run the SMTP -> API round-trip probe
+      ansible.builtin.command:
+        argv:
+          - python3
+          - /tmp/mailhog_gold_probe.py
+          - "127.0.0.1"
+          - "{{ smtp_port | string }}"
+          - "http://127.0.0.1:{{ http_port }}"
+          - "{{ mailhog_users[0].name }}"
+          - "{{ mailhog_users[0].password }}"
+          - "mailhog-gold-{{ inventory_hostname }}-{{ ansible_date_time.epoch }}"
+          - "gold payload {{ inventory_hostname }} {{ ansible_date_time.epoch }}"
+      changed_when: false
+      timeout: 120
+      register: mailhog_gold_probe
+      when: mailhog_users | length > 0
+
+    - name: Verify | GOLD | Assert SMTP -> API round-trip
+      ansible.builtin.assert:
+        that:
+          - mailhog_gold_probe.rc == 0
+          - "'GOLD SMTP->API round-trip OK' in mailhog_gold_probe.stdout"
+        fail_msg: "{{ mailhog_gold_probe.stdout | default('') }} {{ mailhog_gold_probe.stderr | default('') }}"
+        success_msg: "{{ mailhog_gold_probe.stdout }}"
+      when: mailhog_users | length > 0
+
+    - name: Verify | GOLD | Web UI root answers with basic auth
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ http_port }}/"
+        user: "{{ mailhog_users[0].name }}"
+        password: "{{ mailhog_users[0].password }}"
+        force_basic_auth: true
+        status_code: 200
+      register: mailhog_ui_root
+      when: mailhog_users | length > 0
+
+    - name: Verify | GOLD | Assert web UI root status
+      ansible.builtin.assert:
+        that:
+          - mailhog_ui_root.status == 200
+        fail_msg: "web UI root did not answer 200 on {{ http_port }} (got {{ mailhog_ui_root.status | default('n/a') }})"
+        success_msg: "web UI root answers 200 on {{ http_port }} (basic auth accepted)"
+      when: mailhog_users | length > 0

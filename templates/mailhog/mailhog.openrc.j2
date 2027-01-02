@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+
+name="mailhog"
+description="MailHog - web and API based SMTP testing"
+# opts are baked in at template time (single config source: this file);
+# env exports must happen at SCRIPT level — command_args expands at parse time
+{% for key in mailhog_env|default({}) %}
+export {{ key }}="{{ mailhog_env[key] }}"
+{% endfor %}
+command="{{ mailhog_binary_path }}"
+command_args="{{ mailhog_params | default('') }} {{ mailhog_internal_params }}"
+command_background="yes"
+command_user="{{ mailhog_user | default('nobody') }}"
+pidfile="/run/mailhog.pid"
+output_log="/var/log/mailhog/server.log"
+error_log="/var/log/mailhog/error.log"
+
+depend() {
+  need net
+  after firewall
+}

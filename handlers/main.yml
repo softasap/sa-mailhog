@@ -1,2 +1,22 @@
 ---
 # handlers file for sa-mailhog
+
+- name: Restart mailhog
+  # systemd unit template changes need daemon-reload before restart
+  ansible.builtin.systemd:
+    name: mailhog
+    state: restarted
+    daemon_reload: true
+    enabled: true
+  become: true
+  when: ansible_service_mgr == 'systemd'
+  listen: Restart mailhog
+
+- name: Restart mailhog (openrc)
+  ansible.builtin.service:
+    name: mailhog
+    state: restarted
+    enabled: true
+  become: true
+  when: ansible_service_mgr != 'systemd'
+  listen: Restart mailhog
