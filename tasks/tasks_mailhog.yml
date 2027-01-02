@@ -1,78 +1,125 @@
 ---  # https://github.com/mailhog/MailHog
 
+# htpasswd is only needed when UI/API users are requested
+- name: MailHog | Install htpasswd provider (Debian family)
+  ansible.builtin.package:
+    name: apache2-utils
+    state: present
+  become: true
+  when:
+    - mailhog_users | length > 0
+    - ansible_os_family == "Debian"
+  tags:
+    - mailhog
 
-  - name: Mailhog | Dependencies
-    package: name="apache2-utils" state=present
-    become: yes
-    when: ansible_os_family == "Debian"
-    tags:
-      - mailhog
+- name: MailHog | Install htpasswd provider (RedHat family)
+  ansible.builtin.package:
+    name: httpd-tools
+    state: present
+  become: true
+  when:
+    - mailhog_users | length > 0
+    - ansible_os_family == "RedHat"
+  tags:
+    - mailhog
 
-  - name: Mailhog | Dependencies
-    package: name="httpd-tools" state=present
-    become: yes
-    when: ansible_os_family == "RedHat" and ansible_distribution == "CentOS"
-    tags:
-      - mailhog
+- name: MailHog | Install htpasswd provider (Alpine)
+  ansible.builtin.package:
+    name: apache2-utils
+    state: present
+  become: true
+  when:
+    - mailhog_users | length > 0
+    - ansible_os_family == "Alpine"
+  tags:
+    - mailhog
 
-  - block:
-    - name: Mailhog | Pregenerate users
-      shell: htpasswd -bB -c {{ mailhog_authfile }} {{ item.name }} {{ item.password }}
-      with_items: "{{ mailhog_users | default([]) }}"
-      register: pregenerate_users_result
-      become: yes
-      tags:
-        - mailhog
-        - skip_ansible_lint
+- name: MailHog | Deploy auth file with bcrypt hashes
+  # creates-guard keeps re-runs idempotent (htpasswd -c would otherwise report
+  # changed every pass); to rotate credentials, delete the file first
+  ansible.builtin.command:
+    argv:
+      - htpasswd
+      - -bB
+      - -c
+      - "{{ mailhog_authfile }}"
+      - "{{ item.name }}"
+      - "{{ item.password }}"
+    creates: "{{ mailhog_authfile }}"
+  loop: "{{ mailhog_users }}"
+  become: true
+  when: mailhog_users | length > 0
+  tags:
+    - mailhog
 
-    - name: Mailhog | Activate auth file
-      set_fact:
-         mailhog_internal_params: "-auth-file {{ mailhog_authfile }}"
-      tags:
-        - mailhog
+- name: MailHog | Activate auth file flag
+  ansible.builtin.set_fact:
+    mailhog_internal_params: "-auth-file {{ mailhog_authfile }}"
+  when: mailhog_users | length > 0
+  tags:
+    - mailhog
 
-    - name: Mailhog | Fix authfile permissions
-      file:
-        path: "{{ mailhog_authfile }}"
-        owner: root
-        group: root
-        mode: "u=rwx,g=r,o=r"
-      when: pregenerate_users_result is changed
-      become: yes
-      tags:
-        - mailhog
+- name: MailHog | Fix authfile permissions
+  ansible.builtin.file:
+    path: "{{ mailhog_authfile }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when: mailhog_users | length > 0
+  tags:
+    - mailhog
 
-    when: mailhog_users is defined and mailhog_users | count > 0
+- name: MailHog | Download distribution ({{ mailhog_version }})
+  ansible.builtin.get_url:
+    url: "{{ mailhog_dist_url }}"
+    dest: "{{ mailhog_binary_path }}"
+    mode: "0755"
+    checksum: "{{ mailhog_dist_checksum }}"
+  become: true
+  tags:
+    - mailhog
 
-  - name: Mailhog | Download distribution
-    get_url: url=http://github.com/mailhog/MailHog/releases/download/v{{ mailhog_version }}/MailHog_linux_amd64 dest=/usr/local/bin/MailHog mode=0755
-    become: yes
-    tags:
-      - mailhog
+- name: MailHog | Create systemd service
+  ansible.builtin.template:
+    src: mailhog/mailhog.service.j2
+    dest: /etc/systemd/system/mailhog.service
+    mode: "0644"
+  become: true
+  when: ansible_service_mgr == 'systemd'
+  notify: Restart mailhog
+  tags:
+    - mailhog
 
-  - name: Mailhog | Create upstart
-    template:
-      src: "{{ role_dir }}/templates/mailhog/mailhog.conf.j2"
-      dest: /etc/init/mailhog.conf
-      mode: 0644
-    when: upstart_system == "upstart" and docker_test is not defined
-    become: yes
-    tags:
-      - mailhog
+- name: MailHog | Create log directory (openrc)
+  ansible.builtin.file:
+    path: /var/log/mailhog
+    state: directory
+    owner: "{{ mailhog_user | default('nobody') }}"
+    mode: "0755"
+  become: true
+  when: ansible_service_mgr == 'openrc'
+  tags:
+    - mailhog
 
-  - name: Mailhog | Create systemd service
-    template:
-      src: "{{ role_dir }}/templates/mailhog/mailhog.service.j2"
-      dest: /etc/systemd/system/mailhog.service
-      mode: 0644
-    when: upstart_system == "systemd" and docker_test is not defined
-    become: yes
-    tags:
-      - mailhog
+- name: MailHog | Create openrc service
+  ansible.builtin.template:
+    src: mailhog/mailhog.openrc.j2
+    dest: /etc/init.d/mailhog
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: ansible_service_mgr == 'openrc'
+  notify: Restart mailhog
+  tags:
+    - mailhog
 
-  - name: Mailhog | Restart
-    service: name=mailhog state=restarted enabled="yes"
-    when: upstart_system == "systemd" and docker_test is not defined
-    become: yes
-    tags:
-      - mailhog
+- name: MailHog | Start and enable the service
+  ansible.builtin.service:
+    name: mailhog
+    state: started
+    enabled: true
+  become: true
+  tags:
+    - mailhog

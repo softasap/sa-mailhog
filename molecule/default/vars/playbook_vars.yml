@@ -1,0 +1,7 @@
+---
+# Molecule-only role overrides: exercise the role's own mailhog_users /
+# bcrypt authfile mechanism (UI/API basic auth), while SMTP delivery stays
+# open — exactly the deployed default behavior.
+mailhog_users:
+  - name: golduser
+    password: goldpass

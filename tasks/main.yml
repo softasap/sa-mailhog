@@ -1,5 +1,5 @@
 ---
 # tasks file for sa-mailhog
-  - include_tasks: __detect_init_system.yml
 
-  - include_tasks: tasks_mailhog.yml
+- name: Include MailHog tasks from tasks_mailhog.yml
+  ansible.builtin.include_tasks: "tasks_mailhog.yml"

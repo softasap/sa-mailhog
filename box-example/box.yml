@@ -1,0 +1,26 @@
+---
+- name: Example MailHog SMTP test catcher
+  hosts: www
+  become: true
+
+  vars:
+    root_dir: ..
+
+  pre_tasks:
+    - name: Display pre tasks section
+      ansible.builtin.debug:
+        msg: "Pre tasks section"
+
+  roles:
+    # Standalone consumer pattern: role referenced by its galaxy name, driven
+    # by plain vars (NOT the molecule include_role indirection).
+    - role: sa-mailhog
+      mailhog_version: "1.0.1"
+      mailhog_users:
+        - name: mailtester
+          password: CHANGE_ME_PASSWORD
+
+  tasks:
+    - name: Display tasks section
+      ansible.builtin.debug:
+        msg: "Tasks section"
